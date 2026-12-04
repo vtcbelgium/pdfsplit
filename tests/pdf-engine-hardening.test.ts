@@ -131,7 +131,7 @@ describe('page-range parser malformed tokens and unicode', () => {
     expect(parsePageRange(',,1,,')).toEqual([1]);
   });
 
-  it('rejects a 15-digit page as a single safe integer and rejects longer digit strings', () => {
+  it('accepts a 15-digit page as one safe integer and rejects longer digit strings', () => {
     const fifteen = '9'.repeat(15);
     expect(parsePageRange(fifteen)).toEqual([Number(fifteen)]);
     expect(Number.isSafeInteger(Number(fifteen))).toBe(true);
