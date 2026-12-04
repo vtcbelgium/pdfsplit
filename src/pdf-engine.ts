@@ -1,9 +1,28 @@
+/** One token may not expand into more pages than this. Stops range-string DoS. */
+const MAX_RANGE_EXPANSION = 1_000_000;
+
+/**
+ * Canonical 1-based page number. Leading zeros are allowed.
+ * The whole token must be digits so `parseInt` cannot accept `12abc`, `1e2`, or `1.5`.
+ * More than 15 significant digits is rejected so the value cannot become Infinity.
+ */
+function parsePositivePageToken(raw: string): number | null {
+  if (!/^0*[1-9]\d*$/.test(raw)) return null;
+  if (raw.replace(/^0+/, '').length > 15) return null;
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value <= 0) return null;
+  return value;
+}
+
 /**
  * Parse page range expressions like "1-3, 5, 8-10" into 1-based page numbers.
  * Bounds to maxPages if provided, ignores invalid tokens, deduplicates, and sorts.
+ * A non-positive or non-finite maxPages yields no pages.
+ * A range that would expand past MAX_RANGE_EXPANSION pages is ignored.
  */
 export function parsePageRange(rangeStr: string, maxPages?: number): number[] {
   if (!rangeStr || !rangeStr.trim()) return [];
+  if (maxPages !== undefined && (!Number.isFinite(maxPages) || maxPages < 1)) return [];
 
   const pages = new Set<number>();
   // Normalize whitespace around hyphens e.g. "1 - 3" -> "1-3"
@@ -16,22 +35,22 @@ export function parsePageRange(rangeStr: string, maxPages?: number): number[] {
 
     if (trimmed.includes('-')) {
       const parts = trimmed.split('-');
-      if (parts.length === 2) {
-        const start = parseInt(parts[0], 10);
-        const end = parseInt(parts[1], 10);
-        if (!isNaN(start) && !isNaN(end) && start > 0 && end >= start) {
-          const limit = maxPages ? Math.min(end, maxPages) : end;
-          for (let p = start; p <= limit; p++) {
-            pages.add(p);
-          }
-        }
+      if (parts.length !== 2) continue;
+      const start = parsePositivePageToken(parts[0]);
+      const end = parsePositivePageToken(parts[1]);
+      if (start === null || end === null || end < start) continue;
+      const limit = maxPages !== undefined ? Math.min(end, maxPages) : end;
+      if (limit < start) continue;
+      const span = limit - start + 1;
+      if (!Number.isFinite(span) || span > MAX_RANGE_EXPANSION) continue;
+      for (let p = start; p <= limit; p++) {
+        pages.add(p);
       }
     } else {
-      const num = parseInt(trimmed, 10);
-      if (!isNaN(num) && num > 0) {
-        if (!maxPages || num <= maxPages) {
-          pages.add(num);
-        }
+      const num = parsePositivePageToken(trimmed);
+      if (num === null) continue;
+      if (maxPages === undefined || num <= maxPages) {
+        pages.add(num);
       }
     }
   }
@@ -63,9 +82,10 @@ export async function splitPdf(
 
   const newDoc = await PDFDocument.create();
 
-  // Convert 1-based page numbers to 0-based indices, bounded to source pages
+  // Convert 1-based page numbers to 0-based indices, bounded to source pages.
+  // Non-integers are rejected so a fractional index cannot crash copyPages.
   const validIndices = pageNumbers
-    .filter((p) => p >= 1 && p <= totalPages)
+    .filter((p) => Number.isInteger(p) && p >= 1 && p <= totalPages)
     .map((p) => p - 1);
 
   if (validIndices.length === 0) {
@@ -91,9 +111,10 @@ export async function splitIntoIndividualPdfs(
   const srcDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
   const totalPages = srcDoc.getPageCount();
 
+  // Omitted means every page. An explicit empty list means nothing was selected.
   const targetPages =
-    pageNumbers && pageNumbers.length > 0
-      ? pageNumbers.filter((p) => p >= 1 && p <= totalPages)
+    pageNumbers !== undefined
+      ? pageNumbers.filter((p) => Number.isInteger(p) && p >= 1 && p <= totalPages)
       : Array.from({ length: totalPages }, (_, idx) => idx + 1);
 
   if (targetPages.length === 0) {
@@ -142,7 +163,9 @@ export async function reorderAndRotatePdf(
   const { PDFDocument, degrees } = await import('pdf-lib');
   const srcDoc = await PDFDocument.load(pdfBytes, { ignoreEncryption: true });
   const totalPages = srcDoc.getPageCount();
-  const validSpecs = pageOrder.filter((p) => p.pageIndex >= 0 && p.pageIndex < totalPages);
+  const validSpecs = pageOrder.filter(
+    (p) => Number.isInteger(p.pageIndex) && p.pageIndex >= 0 && p.pageIndex < totalPages,
+  );
 
   if (validSpecs.length === 0) {
     throw new Error('Select at least one valid page to export.');
